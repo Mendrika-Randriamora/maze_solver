@@ -1,0 +1,267 @@
+#VRML_SIM R2027a utf8
+
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2027a/projects/objects/backgrounds/protos/TexturedBackground.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2027a/projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2027a/projects/objects/floors/protos/RectangleArena.proto"
+
+WorldInfo {
+  basicTimeStep 8
+  contactProperties [
+    ContactProperties {
+      material1 "skid"
+      coulombFriction [
+        0
+      ]
+    }
+  ]
+}
+Viewpoint {
+  orientation 0.34249411807096497 -0.341693375328189 -0.8751819332822298 4.564965584389982
+  position 0.004914339667922082 -3.285847345462794 2.852506026324755
+}
+TexturedBackground {
+}
+TexturedBackgroundLight {
+  castShadows FALSE
+}
+RectangleArena {
+  floorSize 2.4 2.4
+  floorTileSize 2.4 2.4
+  floorAppearance PBRAppearance {
+    baseColorMap ImageTexture {
+      url [
+        "../textures/labyrinthe.png"
+      ]
+    }
+    roughness 1
+    metalness 0
+  }
+  wallHeight 0.03
+}
+Robot {
+  translation 0.668 -0.5835 0.002
+  children [
+    Transform {
+      scale 0.001 0.001 0.001
+      children [
+        Shape {
+          appearance PBRAppearance {
+            baseColor 0.1 0.15 0.4
+            roughness 0.6
+            metalness 0
+          }
+          geometry Mesh {
+            url [
+              "../obj/body_court.obj"
+            ]
+          }
+        }
+      ]
+    }
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 -1 0
+        anchor 0.0245 -0.067 0.01
+      }
+      device [
+        RotationalMotor {
+          name "wheel_l"
+          maxVelocity 30
+        }
+        PositionSensor {
+          name "wheel_l_sensor"
+        }
+      ]
+      endPoint Solid {
+        translation 0.0245 -0.067 0.01
+        rotation 0 -1 0 0
+        children [
+          Transform {
+            translation 0.00063 0.00108 -0.00125
+            scale 0.001 0.001 0.001
+            children [
+              Shape {
+                appearance PBRAppearance {
+                  baseColor 0.15 0.15 0.15
+                }
+                geometry Mesh {
+                  url [
+                    "../obj/wheel_l.obj"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+        name "roue_gauche"
+        boundingObject Pose {
+          rotation 1 0 0 1.5708
+          children [
+            DEF WHEEL Cylinder {
+              height 0.031
+              radius 0.0105
+            }
+          ]
+        }
+        physics Physics {
+          density -1
+          mass 0.01
+        }
+      }
+    }
+    HingeJoint {
+      jointParameters HingeJointParameters {
+        axis 0 -1 0
+        anchor 0.0245 0.079 0.01
+      }
+      device [
+        RotationalMotor {
+          name "wheel_r"
+          maxVelocity 30
+        }
+        PositionSensor {
+          name "wheel_r_sensor"
+        }
+      ]
+      endPoint Solid {
+        translation 0.0245 0.079 0.01
+        rotation 0 -1 0 0
+        children [
+          Transform {
+            translation -6e-05 0.00128 0
+            scale 0.001 0.001 0.001
+            children [
+              Shape {
+                appearance PBRAppearance {
+                  baseColor 0.15 0.15 0.15
+                }
+                geometry Mesh {
+                  url [
+                    "../obj/wheel_r.obj"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+        name "roue_droite"
+        boundingObject Pose {
+          rotation 1 0 0 1.5708
+          children [
+            USE WHEEL
+          ]
+        }
+        physics Physics {
+          density -1
+          mass 0.01
+        }
+      }
+    }
+    DistanceSensor {
+      translation -0.078 -0.029 0.0045
+      rotation 0 1 0 1.5708
+      name "s0"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 -0.019 0.0045
+      rotation 0 1 0 1.5708
+      name "s1"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 -0.009 0.0045
+      rotation 0 1 0 1.5708
+      name "s2"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 0.001 0.0045
+      rotation 0 1 0 1.5708
+      name "s3"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 0.011 0.0045
+      rotation 0 1 0 1.5708
+      name "s4"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 0.021 0.0045
+      rotation 0 1 0 1.5708
+      name "s5"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 0.031 0.0045
+      rotation 0 1 0 1.5708
+      name "s6"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+    DistanceSensor {
+      translation -0.078 0.041 0.0045
+      rotation 0 1 0 1.5708
+      name "s7"
+      lookupTable [
+        0 1000 0
+        0.015 0 0
+      ]
+      type "infra-red"
+    }
+  ]
+  contactMaterial "skid"
+  boundingObject Group {
+    children [
+      Pose {
+        translation -0.054 0 0.0095
+        children [
+          Sphere {
+            radius 0.01
+          }
+        ]
+      }
+      Pose {
+        translation 0.0045 0.006 0.018
+        children [
+          Box {
+            size 0.129 0.105 0.03
+          }
+        ]
+      }
+    ]
+  }
+  physics Physics {
+    density -1
+    mass 0.15
+  }
+  controller "maze_controller"
+}
