@@ -4,9 +4,13 @@ Simulation d'un petit robot différentiel capable de **résoudre un labyrinthe t
 
 Le projet contient le modèle 3D du robot, le monde Webots, la texture du labyrinthe et un contrôleur C qui implémente toute la logique : calibration des capteurs, suivi de ligne par PID, détection d'intersections, virages, exploration, simplification du chemin (règle **LSRB**) et « speed run ».
 
-Démonstration de la simulation
+Démonstration de la simulation (Cliquez pour voir la video en complet)
 
-> La vidéo complète est disponible dans [`docs/export.mp4`](docs/export.mp4) (1920×1080, \~3 min). Le rendu fixe du robot est dans [`docs/robot-maze.png`](docs/robot-maze.png). Le GIF pèse \~13 Mo : si votre navigateur ou GitHub ne l'affiche pas, utilisez le MP4.
+<p align="center">
+  <a href="https://youtu.be/PdVB5kZm1Bw">
+    <img src="https://github.com/Mendrika-Randriamora/maze_solver/blob/main/docs/robot-maze.png" alt="Voir la démo" width="600" />
+  </a>
+</p>
 
 ---
 
