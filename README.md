@@ -2,7 +2,7 @@
 
 Simulation d'un petit robot différentiel capable de **résoudre un labyrinthe tracé au sol** (ligne noire sur fond blanc), puis de **rejouer le chemin optimal** trouvé.
 
-Le projet contient le modèle 3D du robot, le monde Webots, la texture du labyrinthe et un contrôleur C qui implémente toute la logique : calibration des capteurs, suivi de ligne par PID, détection d'intersections, virages, exploration, simplification du chemin (règle **LSRB**) et « speed run ».
+Le projet contient le modèle 3D du robot, le monde Webots, la texture du labyrinthe et un contrôleur C qui implémente toute la logique : calibration des capteurs, suivi de ligne par PID, détection d'intersections, virages, exploration complète du labyrinthe avec construction d'un **graphe métrique**, calcul du **plus court chemin (Dijkstra)** et « speed run ».
 
 Démonstration de la simulation (Cliquez pour voir la video en complet)
 
@@ -35,8 +35,8 @@ Objectif, en deux manches :
 
 | Manche | Nom dans le code | Ce que fait le robot |
 | --- | --- | --- |
-| 1 | `DRY_RUN` | Il **explore** le labyrinthe avec une stratégie simple (priorité à gauche), s'arrête à l'arrivée et **enregistre chaque décision** (`L`, `F`, `R`, `U`). |
-| 2 | `SPEED_RUN` | Le chemin enregistré est **simplifié** (règle LSRB), puis **rejoué** à l'aveugle depuis le départ, virage par virage, avec un chrono. |
+| 1 | `DRY_RUN` | Il **explore tout le labyrinthe** (toutes les sorties), construit un **graphe** de nœuds et de segments dont les longueurs sont mesurées à l'odométrie, et repère la case d'arrivée. |
+| 2 | `SPEED_RUN` | Le **plus court chemin** entre le départ et l'arrivée est calculé par **Dijkstra**, puis **rejoué** à l'aveugle depuis le départ, virage par virage, avec un chrono. |
 
 C'est donc un projet de **simulation de robot de type maze solver**, avec une vraie machine à états, de l'odométrie et une boucle d'asservissement — pas seulement un « suit la ligne ».
 
@@ -46,7 +46,7 @@ Le projet est fait pour être **porté sur un robot réel** : toute la géométr
 
 ## 2. Structure du dépôt
 
-```
+```text
 maze/
 ├── controllers/
 │   └── maze_controller/
@@ -57,7 +57,8 @@ maze/
 │   ├── maze.wbt                   # arène vide (point de départ du projet)
 │   └── robot-maze.wbt             # scène complète : arène + texture + robot
 ├── textures/
-│   └── labyrinthe.png             # le labyrinthe (1536×1536), appliqué au sol
+│   ├── labyrinthe_4.png           # labyrinthe actuel (1024×1024), appliqué au sol
+│   └── labyrinthe.png             # ancien labyrinthe (1536×1536, non utilisé par le .wbt)
 ├── obj/
 │   ├── body_court.obj             # châssis (maillage, unités : mm)
 │   ├── wheel_l.obj                # roue gauche
@@ -79,21 +80,21 @@ Les maillages `obj/` sont modélisés en **millimètres** et insérés avec `Tra
 
 `worlds/robot-maze.wbt` contient :
 
-- un `RectangleArena` de **2,4 m × 2,4 m** dont le sol est recouvert de `textures/labyrinthe.png` ;
-- le robot (`Robot`), posé en bas à droite du labyrinthe, sur l'extrémité d'une ligne ;
+- un `RectangleArena` de **2,4 m × 2,4 m** dont le sol est recouvert de `textures/labyrinthe_4.png` ;
+- le robot (`Robot`), posé en bas à gauche du labyrinthe, à l'extrémité de la ligne de départ, tourné de 180° (`rotation 0 0 1 3.14159`) ;
 - un `basicTimeStep` de **8 ms**.
 
-Le grand **carré noir plein** du labyrinthe (en bas à gauche sur la texture) est la **zone d'arrivée** : quand les 8 capteurs voient du noir en même temps, le robot considère qu'il est arrivé.
+Le grand **carré noir plein** du labyrinthe (en haut à gauche sur la texture) est la **zone d'arrivée** : quand les 8 capteurs voient du noir en même temps pendant au moins 5 cm, le robot considère qu'il est arrivé.
 
 Le monde utilise des `EXTERNPROTO` pointant vers GitHub (Webots R2027a) : **un accès Internet est nécessaire au premier lancement** pour télécharger les PROTO standards (fond, lumière, arène).
 
-> Deux warnings au chargement sont normaux et sans conséquence : la texture n'est pas une puissance de 2 (elle est redimensionnée) et le maillage du châssis a trop de triangles pour projeter des ombres.
+> La texture actuelle fait 1024×1024 (puissance de 2) et le châssis a `castShadows FALSE` : les warnings de redimensionnement de texture et de maillage trop triangulaire n'apparaissent plus.
 
 ### Le robot
 
 | Élément | Détail dans le `.wbt` |
 | --- | --- |
-| Châssis | maillage `body_court.obj`, masse totale **0,15 kg** |
+| Châssis | maillage `body_court.obj` (`castShadows FALSE`), masse totale **0,15 kg** |
 | Roues | 2 × `HingeJoint` (`wheel_l`, `wheel_r`), rayon **10,5 mm**, masse 10 g chacune |
 | Moteurs | `RotationalMotor` en mode vitesse, `maxVelocity 30 rad/s` |
 | Capteurs de position | `wheel_l_sensor`, `wheel_r_sensor` (odométrie) |
@@ -103,7 +104,7 @@ Le monde utilise des `EXTERNPROTO` pointant vers GitHub (Webots R2027a) : **un a
 
 Disposition des capteurs (vus de dessus, l'avant du robot est vers **−x**) :
 
-```
+```text
         avant du robot
    s0  s1  s2  s3  s4  s5  s6  s7
    └────── 70 mm ─────────────┘
@@ -115,13 +116,13 @@ Les capteurs `s0`/`s1` forment le **groupe gauche**, `s6`/`s7` le **groupe droit
 
 Dans Webots, chaque capteur est un `DistanceSensor` avec une table de correspondance :
 
-```
+```wbt
 lookupTable [ 0 1000 0, 0.015 0 0 ]
 ```
 
 La valeur renvoyée dépend de la surface vue sous le capteur. Sur cette scène, la calibration donne typiquement :
 
-```
+```text
 noir ≈ 0      (ligne noire)
 blanc ≈ 446   (sol blanc)
 ```
@@ -138,19 +139,21 @@ Fichier : `controllers/maze_controller/maze_controller.c`.
 
 Vue simplifiée de la boucle :
 
-```
+```c
 while (wb_robot_step(pas) != -1) {
     temps += dt;
     lire_capteurs();          // 8 valeurs
     normaliser();             // 1 = noir, 0 = blanc
     odo = RAYON_ROUE * (pg + pd) / 2.0;      // distance parcourue
     cap = RAYON_ROUE * (pd - pg) / ECART_ROUES;  // cap cumulé
-    switch (etat) { AVANCER, DETECTER, TOURNER, FIN }
+    switch (etat) { AVANCER, DETECTER, TOURNER, DEMI_TOUR_BUT }
     appliquer_vitesses(vg, vd);
 }
 ```
 
 La période de contrôle vaut `basicTimeStep × MULT_PAS` = 8 ms × 2 = **16 ms** (62,5 Hz), ce qui laisse le temps de faire le PID et les calculs d'odométrie.
+
+Au démarrage, `graphe_init()` crée le **nœud 0** (la position de départ) avec une seule sortie, vers l'avant. Toute la suite du parcours s'appuie sur ce graphe (voir [4.7](#47-graphe-métrique-et-exploration)).
 
 Les deux roues sont pilotées en **mode vitesse** (`wb_motor_set_position(..., INFINITY)`), et toutes les commandes sont saturées à `vmax` avant d'être envoyées.
 
@@ -161,11 +164,11 @@ Pendant les **0,3 à 0,5 s** qui suivent le démarrage, le robot reste immobile 
 - `noir` = moyenne de `s3` et `s4` (les deux capteurs centraux, posés sur la ligne) ;
 - `blanc` = moyenne de `s0` et `s7` (les capteurs extérieurs, sur le sol blanc).
 
-Si l'écart `|blanc − noir|` est inférieur à 20, le contrôleur affiche un avertissement et **ne bouge pas** : les capteurs ne distinguent pas la ligne du sol.
+Si l'écart `|blanc − noir|` est inférieur à 20, le contrôleur reste arrêté (aucun mouvement) : les capteurs ne distinguent pas la ligne du sol.
 
 Cette calibration permet ensuite de **normaliser chaque capteur** entre 0 et 1 :
 
-```
+```c
 w[i] = borne((blanc - v[i]) / (blanc - noir), 0.0, 1.0);
 ```
 
@@ -173,12 +176,12 @@ w[i] = borne((blanc - v[i]) / (blanc - noir), 0.0, 1.0);
 
 ### 4.3 Position de la ligne (erreur du PID)
 
-```
+```c
 position(w, &visible) : moyenne pondérée des capteurs
 ```
 
 - On utilise d'abord les **4 capteurs du milieu** (`s2`…`s5`), avec les poids `i − 3.5` : la position vaut 0 quand la ligne est parfaitement centrée, négative à gauche, positive à droite, et sature à ±3,5.
-- Si ces 4 capteurs ne voient pas assez de noir (somme \< `SEUIL_LIGNE = 0.3`), on refait le calcul sur les **8 capteurs** : c'est le cas quand la ligne est très décalée (virage serré, sortie de carrefour).
+- Si ces 4 capteurs ne voient pas assez de noir (somme < `SEUIL_LIGNE = 0.3`), on refait le calcul sur les **8 capteurs** : c'est le cas quand la ligne est très décalée (virage serré, sortie de carrefour).
 - Si personne ne voit la ligne, `visible = 0`.
 
 Cette astuce « 4 puis 8 capteurs » évite qu'un capteur extérieur qui accroche une branche latérale ne fausse la position.
@@ -187,7 +190,7 @@ Cette astuce « 4 puis 8 capteurs » évite qu'un capteur extérieur qui accroch
 
 Les deux `PositionSensor` donnent l'angle des roues en radians. Le contrôleur en déduit :
 
-```
+```c
 odo = RAYON_ROUE * (pg + pd) / 2.0;             // mètres parcourus
 cap = RAYON_ROUE * (pd - pg) / ECART_ROUES;     // rotation cumulée (rad)
 ```
@@ -196,7 +199,7 @@ cap = RAYON_ROUE * (pd - pg) / ECART_ROUES;     // rotation cumulée (rad)
 
 ### 4.5 Asservissement PID
 
-```
+```c
 integ  = borne(integ + pos * dt, -I_MAX, I_MAX);
 deriv  = 0.8 * deriv + 0.2 * ((pos - prec) / dt);   // dérivée filtrée
 corr   = KP * pos + KI * integ + KD * deriv;
@@ -216,38 +219,42 @@ L'intégrale et la dérivée sont **remises à zéro** (`pid_reset()`) à chaque
 
 ### 4.6 Machine à états
 
-```
+```mermaid
 stateDiagram-v2
     [*] --> AVANCER
-    AVANCER --> DETECTER : s0+s1 noirs ou s6+s7 noirs (carrefour)
+    AVANCER --> DETECTER : s0+s1 noirs ou s6+s7 noirs (intersection)
     AVANCER --> TOURNER : ligne perdue depuis 2 cm (impasse → 'U')
     DETECTER --> AVANCER : décision 'F'
     DETECTER --> TOURNER : décision 'L' / 'R' / 'U'
     TOURNER --> AVANCER : ancienne ligne quittée + nouvelle ligne centrée + angle mini
-    DETECTER --> FIN : les 8 capteurs voient du noir
-    FIN --> [*]
+    AVANCER --> DEMI_TOUR_BUT : arrivée + exploration non terminée
+    DETECTER --> DEMI_TOUR_BUT : arrivée + exploration non terminée
+    DEMI_TOUR_BUT --> AVANCER : demi-tour effectué, sortie du carré noir
 ```
 
 #### `AVANCER` — suivi de ligne
 
-- Détection de carrefour : **`s0`** **et** **`s1`** **noirs** (branche à gauche) **ou** **`s6`** **et** **`s7`** **noirs** (branche à droite), à condition d'être sorti du « verrou » (`odo >= verrou`). Le verrou empêche de re-détecter le même carrefour juste après l'avoir traité.
-- Si plus aucune ligne n'est visible, on continue tout droit à mi-vitesse pendant `D_IMPASSE = 2 cm`. Au-delà, c'est une **impasse** : on enregistre `'U'` et on passe en `TOURNER` pour faire demi-tour.
+- Détection de carrefour : **`s0` et `s1` noirs** (branche à gauche) **ou `s6` et `s7` noirs** (branche à droite), à condition d'être sorti du « verrou » (`odo >= verrou`). Le verrou empêche de re-détecter le même carrefour juste après l'avoir traité.
+- Si `sortie_but` est actif (le robot vient de quitter le carré noir d'arrivée), toute détection est suspendue et le PID suit la ligne jusqu'à sortir du carré (`actifs <= 4` et aucun groupe extérieur noir).
+- Si plus aucune ligne n'est visible, on continue tout droit à mi-vitesse pendant `D_IMPASSE = 2 cm`. Au-delà :
+  - en **dry run**, si la dernière décision était `'F'` et qu'on est à moins de 10 cm de l'intersection (`apres_F`), ce n'était pas une impasse : la branche « tout droit » n'existait pas. `pas_de_ligne_devant()` efface cette sortie du nœud, choisit une nouvelle direction et le robot tourne depuis l'intersection ;
+  - sinon, le dry run appelle `explorer(odo, 0, 0, 0)` (impasse : le nœud n'a que la sortie arrière), puis le robot fait un demi-tour `'U'` (`TOURNER`).
 - Sinon, on applique le PID.
 
 #### `DETECTER` — lecture du carrefour
 
-Le robot vient de voir une branche latérale. Il **continue tout droit** (en gardant le cap avec le PID tant que `s3`/`s4` voient la ligne) pendant `D_CHECK = 3,6 cm`, puis relève l'état des capteurs :
+Le robot vient de voir une branche latérale. Il **continue tout droit à `V_BASE`** (sans PID : le PID suivrait la branche latérale) pendant `D_CHECK = 3,6 cm`, puis relève l'état des capteurs :
 
 - `f_gauche` : `s0`+`s1` noirs ;
 - `devant` : `s3` ou `s4` noirs ;
 - `f_droite` : `s6`+`s7` noirs.
 
-Ce délai est nécessaire car, au moment où les capteurs extérieurs accrochent la branche, la barre n'est pas encore au centre du carrefour : il faut avancer un peu pour savoir s'il y a aussi une branche en face.
+Ce délai est nécessaire car, au moment où les capteurs extérieurs accrochent la branche, la barre n'est pas encore au centre du carrefour : il faut avancer un peu pour savoir s'il y a aussi une branche en face. La décision attend aussi que `actifs < NB` (si les 8 capteurs sont noirs, on est sur le carré d'arrivée : on attend).
 
 Ensuite :
 
-- **en dry run** : priorité **gauche → tout droit → droite → tout droit**, et la décision est enregistrée ;
-- **en speed run** : la décision est lue dans le chemin LSRB pré-calculé (avec un repli « priorité à gauche » si le chemin est épuisé) ;
+- **en dry run** : `explorer(det_odo0, f_gauche, devant, f_droite)` met à jour le graphe et choisit la direction (voir [4.7](#47-graphe-métrique-et-exploration)) ;
+- **en speed run** : la décision est le caractère suivant du plan calculé par Dijkstra (`plan[i_plan++]`) ; si elle est incompatible avec les branches réellement vues, un message `ATTENTION : plan 'X' impossible` est affiché ;
 - si la décision est `'F'`, on repart en `AVANCER` avec un nouveau verrou ; sinon on continue jusqu'à `d_avance` puis on passe en `TOURNER`.
 
 #### `TOURNER` — virage en deux temps
@@ -264,45 +271,105 @@ La rotation s'arrête quand **les deux conditions** sont réunies :
 
 Le seuil d'angle est une sécurité : sans lui, le robot pourrait s'arrêter sur une ligne voisine du carrefour (par exemple la branche d'à côté) au lieu de finir son virage. Un garde-fou `T_MAX_VIRAGE = 15 s` abandonne le virage et rend la main à `AVANCER` si quelque chose se passe mal.
 
+**Recalage de cap** : à l'arrêt du virage, le contrôleur convertit l'angle réellement parcouru en quarts de tour (`quarts = lround(angle / (π/2))`) et le compare à l'attendu (1 quart pour `L`/`R`, 2 pour `U`). En dry run, si le robot a dû tourner plus que prévu (la branche demandée n'existait pas), `dir_courante` est recalée sur la réalité et la sortie fantôme est retirée du nœud (`ATTENTION : virage 'L' de 2 quarts, cap recale.`).
+
 Après un demi-tour, le verrou est relâché immédiatement (`verrou = odo`) car la barre peut se retrouver sur le carrefour voisin et il faut pouvoir le voir.
 
-#### `FIN` — arrivée
+#### Détection d'arrivée
 
-Quand les **8 capteurs voient du noir** en même temps, le robot est sur le carré noir d'arrivée. Il avance encore de `D_PROP = 6 cm` pour se poser franchement dessus, puis s'arrête.
+Le carré noir d'arrivée est détecté quand **les 8 capteurs voient du noir en continu pendant `D_ARRIVEE = 5 cm`** :
 
-- En dry run : affichage du **temps de course** et de la **liste des décisions**, puis passage en `PAUSE_5S`.
-- En speed run : affichage du **temps du speed run** et comparaison avec le dry run, puis `MODE_TERMINE`.
+- `noir_odo0` mémorise l'odométrie au moment où `actifs == 8` (et est remis à `-1` dès qu'un capteur cesse de voir du noir) ;
+- l'arrivée est validée quand `odo - noir_odo0 >= 0.05 m` dans les états `AVANCER` ou `DETECTER`.
 
-### 4.7 Du dry run au speed run : la règle LSRB
+Ce seuil évite les fausses arrivées : une simple ligne transversale ne fait que 2,8 cm de large, alors que le carré d'arrivée mesure environ 30 cm.
 
-À l'arrivée du dry run, le contrôleur calcule le chemin optimal avec la simplification **LSRB** (*Left, Straight, Right, Back*), bien connue en robotique de labyrinthe.
+#### `DEMI_TOUR_BUT` — arrivée pendant l'exploration
 
-Le principe : une séquence de trois décisions dont la deuxième est un demi-tour (`U`) peut être remplacée par une seule décision. On répète les règles jusqu'à ce qu'aucune ne s'applique plus :
+Quand l'arrivée est atteinte en dry run, `atteindre_but(noir_odo0)` enregistre le nœud d'arrivée dans le graphe (`but = courant`) et fait pivoter le cap de 180° (on repartira en arrière).
 
-| Motif | Remplacé par |
+- S'il reste des sorties à explorer (`prochaine_direction() >= 0`) : le robot entre en `DEMI_TOUR_BUT`. Il avance de `D_BUT = 17 cm` dans le carré noir, tourne sur place jusqu'à `angle >= 3.0 rad` avec `s3`/`s4` sur une ligne (ou `3.5 rad`), puis repart en `AVANCER` avec `sortie_but = 1` pour quitter le carré sans déclencher de fausse détection.
+- S'il n'y a plus rien à explorer : `fin_explo` déclenche le calcul du plan, l'affichage du bilan et la pause de 10 s avant le speed run.
+
+En speed run, l'arrivée met simplement le robot en `MODE_TERMINE` et affiche le chrono.
+
+### 4.7 Graphe métrique et exploration
+
+Toute la logique d'exploration repose sur un **graphe métrique** construit en ligne pendant le dry run.
+
+**Repère de directions.** Le code utilise quatre directions absolues : `NORD = 0` (+y), `EST = 1` (+x), `SUD = 2` (−y), `OUEST = 3` (−x). C'est un **repère local** dont l'axe `NORD` est la direction de départ du robot (dans le monde, le robot démarre tourné vers +x par `rotation 0 0 1 3.14159`). Seuls les écarts entre directions comptent pour les décisions, via :
+
+```c
+static char delta(int de, int vers) { return "FRUL"[(vers - de + 4) % 4]; }
+```
+
+`F` = même direction, `R` = +1 quart (rotation horaire), `U` = +2 quarts, `L` = +3 quarts.
+
+**Structure d'un nœud** (`Noeud`, jusqu'à `MAX_NOEUDS = 256`) :
+
+| Champ | Rôle |
 | --- | --- |
-| `L U R` | `U` |
-| `L U L` | `F` |
-| `F U L` | `R` |
-| `R U L` | `U` |
-| `L U F` | `R` |
-| `F U F` | `U` |
-| `F U R` | `L` |
-| `R U R` | `F` |
-| `R U F` | `L` |
+| `x`, `y` | position du nœud en mètres, relative au départ (intégrée à l'odométrie) |
+| `sorties` | masque de 4 bits : une ligne part dans la direction `d` |
+| `voisin[4]` | nœud voisin dans la direction `d` (`-1` = sortie pas encore explorée) |
+| `lg[4]` | longueur mesurée du segment vers ce voisin |
+| `rate[4]` | nombre de fois où la sortie n'a pas été revue (détection de sorties fantômes) |
 
-Exemple : `L U L` (à gauche, demi-tour, à gauche) se simplifie en `F` (tout droit) — l'aller-retour dans l'impasse disparaît. Le chemin final ne contient plus que les virages réellement utiles.
+**`arriver(odo)`** — appelée à chaque nœud atteint :
 
-Exemple réel (34 décisions enregistrées, réduites à 18) :
+1. la longueur du segment est `L = odo − odo_ref` (la dernière position de référence est mise à jour) ;
+2. si le voisin est inconnu, sa position estimée est `(x + DX[d]·L, y + DY[d]·L)` ;
+3. si un nœud **existant** est à moins de `TOL_NOEUD = 10 cm` et n'a pas encore d'arête de retour, on le réutilise (fermeture de boucle) ; sinon on crée un nouveau nœud ;
+4. l'arête est ajoutée dans les deux sens avec sa longueur, et `courant` devient le nœud atteint.
 
+**`explorer(odo, g, f, dr)`** — décision à une intersection pendant le dry run :
+
+1. **Fausse détection** : si l'arête courante est déjà connue et qu'on a parcouru moins que `lg − 12 cm`, la détection est ignorée (`Detection ignoree : ...`) et le robot continue tout droit (`'F'`). Cela évite de créer un nœud parasite quand le robot croise une autre ligne au milieu d'un segment.
+2. `arriver(odo)` met à jour le graphe ; les sorties vues sont ajoutées : gauche (`dir + 3`), devant (`dir`), droite (`dir + 1`). La direction arrière est toujours considérée comme vue (c'est d'où l'on vient).
+3. `prochaine_direction()` propose une direction absolue. Si elle n'est **pas** dans les sorties vues et pas encore explorée à ce nœud, c'est une **sortie fantôme** : elle est masquée pour cette décision (`cachees`) et `rate[d]` est incrémenté. Au deuxième échec de confirmation, elle est oubliée définitivement (`Sortie fantome oubliee au noeud N`).
+4. La décision relative (`delta`) est renvoyée et `dir_courante` est mise à jour.
+
+**`prochaine_direction()`** — quelle sortie explorer ensuite :
+
+- lance **deux Dijkstra** : les distances depuis le départ (`0`) et depuis le nœud courant ;
+- parcourt tous les nœuds et toutes les sorties non explorées, dans l'ordre de préférence locale **gauche → tout droit → droite → demi-tour** (`ordre = {3, 0, 1, 2}`) ;
+- avec `EXPLORATION_COMPLETE = 1` (valeur par défaut), **toutes** les sorties sont visitées : la carte du labyrinthe est complète avant le speed run ;
+- avec `EXPLORATION_COMPLETE = 0`, une sortie est écartée si le meilleur chemin possible en passant par elle (`d0[i] + |dx| + |dy|`, borne inférieure de Manhattan vers l'arrivée) ne peut pas battre le meilleur chemin connu de plus de `MARGE_GAIN = 0.15 m` ;
+- choisit la sortie non explorée la **plus proche** en distance de graphe depuis le nœud courant, puis suit le plus court chemin du graphe pour s'y rendre (premier pas de la chaîne `pred`) ;
+- renvoie `-1` quand il n'y a plus rien à explorer.
+
+**`pas_de_ligne_devant()`** — correction quand une branche « tout droit » enregistrée n'existe pas : la sortie est retirée du nœud et une nouvelle direction est choisie.
+
+**`atteindre_but(odo)`** — enregistre le nœud d'arrivée, fixe le cap à l'opposé (demi-tour) et renvoie `1` s'il reste des sorties à explorer.
+
+Cette approche remplace l'ancienne simplification LSRB : le robot n'enregistre plus une simple suite de décisions mais une **carte** du labyrinthe, ce qui permet de trouver le plus court chemin même si l'exploration a visité des impasses ou des boucles.
+
+### 4.8 Plus court chemin : Dijkstra et speed run
+
+**`dijkstra(src, dist, pred)`** est un Dijkstra classique en O(N²) (sans file de priorité, largement suffisant pour `MAX_NOEUDS = 256`), dont les poids d'arêtes sont les **longueurs mesurées** `lg[d]`. Particularité : le nœud d'arrivée est terminal (`if (u == but && u != src) continue;`), on ne le traverse jamais pour rejoindre un autre nœud.
+
+**`calculer_plan()`** :
+
+1. lance Dijkstra depuis le nœud de départ `0` ;
+2. reconstruit la chaîne de nœuds de l'arrivée vers le départ via `pred` ;
+3. pour chaque nœud intermédiaire `i`, calcule le virage relatif :
+
+```c
+plan[n_plan++] = delta(dir_vers(chemin[i + 1], chemin[i]),
+                       dir_vers(chemin[i], chemin[i - 1]));
 ```
-34 decisions : LUFLLURFLLUFLLRLLUFLLFRLLULUFLLRLL
-LSRB calcule (18 decisions) : RRLRLLRLRLLFRFLRLL
+
+   c'est-à-dire la direction de sortie par rapport à la direction d'arrivée ;
+4. renvoie la longueur totale `dist[but]` et affiche :
+
+```text
+Exploration finie (<temps> s, <N> decisions). Plus court : <L> m, <M> decisions : <plan>
+Remets le robot au depart (10.0 s).
 ```
 
-Après calcul, le robot affiche le chemin, attend **5 secondes** (`T_PAUSE_LSRB`), puis rejoue le chemin depuis le **point de départ**. Pendant le speed run, le robot **ne décide plus** : à chaque carrefour, il consomme le caractère suivant du chemin. S'il y a plus d'intersections que prévu (chemin incomplet), un repli « priorité à gauche » évite de rester bloqué.
+**Le speed run** consomme ensuite `plan` décision par décision à chaque intersection (`i_plan++`). S'il n'y a plus de caractère, il continue tout droit (`'F'`). Si la décision prévue est impossible au vu des branches réellement détectées (`'L'` sans branche à gauche, etc.), un avertissement est affiché mais le robot tente quand même le virage ; le recalage de cap de `TOURNER` le remet dans le bon axe.
 
-> **Remise au départ nécessaire.** Le contrôleur ne replace pas le robot au départ : sur un robot réel, on le repose à la main sur la ligne de départ pendant la pause de 5 s. Dans la simulation actuelle, il n'y a pas de `Supervisor` pour le téléporter, donc le robot reste sur la case d'arrivée et le speed run se termine aussitôt (≈ 0,7 s). Voir [Limites](#7-limites-et-pistes-damélioration).
+> **Remise au départ nécessaire.** Le contrôleur l'affiche lui-même : `Remets le robot au depart (10.0 s)`. Il ne déplace pas le robot. Sur un robot réel, on le repose à la main sur la ligne de départ pendant la pause de 10 s. Dans la simulation actuelle, il n'y a pas de `Supervisor` pour le téléporter : le robot reste sur la case d'arrivée et le speed run se termine aussitôt. Voir [Limites](#7-limites-et-pistes-damélioration).
 
 ### 4.8 Paramètres principaux
 
@@ -310,7 +377,7 @@ Tous les réglages sont regroupés en haut du fichier :
 
 | Constante | Valeur | Rôle |
 | --- | --- | --- |
-| `V_BASE` | 30 rad/s | vitesse de croisière (≈ **0,315 m/s**) |
+| `V_BASE` | 10 rad/s | vitesse de croisière (≈ **0,105 m/s**) |
 | `KP` / `KI` / `KD` | 4 / 0,2 / 0,5 | gains du PID |
 | `I_MAX` | 15 | borne de l'intégrale |
 | `SEUIL_LIGNE` | 0,3 | seuil « la ligne est visible » |
@@ -327,27 +394,37 @@ Tous les réglages sont regroupés en haut du fichier :
 | `D_VERROU` | 0,02 m | distance de verrou après une décision |
 | `ANGLE_MIN_ARC` / `ANGLE_MIN_U` | 83° / 177° | angle minimal avant d'accepter l'arrêt du virage |
 | `T_MAX_VIRAGE` | 15 s | sécurité anti-blocage |
-| `T_PAUSE_LSRB` | 5 s | pause entre dry run et speed run |
+| `D_BUT` | 0,17 m | avance dans le carré d'arrivée avant le demi-tour d'exploration |
+| `D_ARRIVEE` | 0,05 m | durée (en distance) du « tout noir » pour valider l'arrivée |
+| `MAX_NOEUDS` | 256 | taille maximale du graphe |
+| `TOL_NOEUD` | 0,10 m | distance en dessous de laquelle deux nœuds sont fusionnés |
+| `MARGE_GAIN` | 0,15 m | gain minimal pour explorer une sortie quand `EXPLORATION_COMPLETE = 0` |
+| `EXPLORATION_COMPLETE` | 1 | 1 = visiter toutes les sorties avant le speed run |
+| `T_PAUSE_LSRB` | 10 s | pause entre l'exploration et le speed run (le nom de la constante a été conservé) |
 | `MULT_PAS` | 2 | période de contrôle = 2 pas de simulation (16 ms) |
 
-### 4.9 Sortie console (extrait d'une exécution réelle)
+### 4.9 Exemple de sortie console
 
-```
+```text
 Calibration : noir=0 blanc=446
-[DRY RUN t=   1.4s] decision  1 : L
-[DRY RUN t=   4.5s] decision  2 : U
-[DRY RUN t=   9.9s] decision  3 : F
+[EXPLO t=   3.2s] noeud  1 (0.00,0.24) -> L
+[EXPLO t=   7.5s] noeud  2 (-0.26,0.24) -> F
+[EXPLO t=  10.0s] noeud  3 (-0.52,0.24) -> L
 ...
-[DRY RUN t= 105.8s] decision 34 : L
-ARRIVEE DRY RUN a t=109.4 s (temps de course : 108.91 s). 34 decisions :
-L U F L L U R F L L U F L L R L L U F L L F R L L U L U F L L R L L
-LSRB calcule (18 decisions) : RRLRLLRLRLLFRFLRLL
-Pause de 5.0 s avant le speed run...
-Demarrage SPEED RUN a t=114.4 s
-ARRIVEE SPEED RUN a t=115.2 s (temps de course : 0.72 s, dry run : 108.91 s).
+ARRIVEE trouvee a t=...
+Un chemin plus court est possible : exploration.
+...
+[EXPLO t= ...] impasse -> U
+...
+Exploration finie (<t> s, <N> decisions). Plus court : <L> m, <M> decisions : <plan>
+Remets le robot au depart (10.0 s).
+Demarrage SPEED RUN a t=...
+[SPEED RUN t=...s] dec -> L
+...
+ARRIVEE SPEED RUN a t=... (temps de course : ... s, exploration : ... s).
 ```
 
-Le `0.72 s` du speed run s'explique par le fait que le robot n'a pas été replacé au départ : il est encore sur le carré noir d'arrivée. Sur le robot réel, on le repose sur la ligne de départ pendant la pause ; le speed run rejoue alors réellement les 18 décisions.
+Le speed run suppose que le robot soit replacé au départ : dans la simulation, il reste sur la case d'arrivée et le speed run se termine dès qu'il la détecte à nouveau. Sur le robot réel, on le repose sur la ligne de départ pendant la pause de 10 s.
 
 ---
 
@@ -362,28 +439,33 @@ Le `0.72 s` du speed run s'explique par le fait que le robot n'a pas été repla
 ### Étapes
 
 1. Ouvrir Webots, puis `File > Open World…` et choisir **`worlds/robot-maze.wbt`**.
-2. Le contrôleur se compile automatiquement au premier lancement. Pour le reconstruire à la main :\
-   cd controllers/maze\_controller\
-   make            # nécessite la variable WEBOTS\_HOME
+2. Le contrôleur se compile automatiquement au premier lancement. Pour le reconstruire à la main :
+
+   ```bash
+   cd controllers/maze_controller
+   make            # nécessite la variable WEBOTS_HOME
+   ```
 
    ou utiliser le bouton **Build** de l'éditeur de contrôleur.
 
-3. Cliquer sur **Play**. La console affiche la calibration, les décisions du dry run, le chemin LSRB puis le speed run.
+3. Cliquer sur **Play**. La console affiche la calibration, les nœuds explorés (`[EXPLO ...]`), le bilan de l'exploration et le plan du plus court chemin, puis le speed run.
 4. Pour accélérer : `Run > Fast` (ou `--mode=fast` en ligne de commande).
 
 Exemple en ligne de commande, sans interface :
 
-```
+```bash
 webots --batch --mode=fast --no-rendering --stdout --stderr worlds/robot-maze.wbt
 ```
 
 ### Réglages utiles
 
-- **Changer le labyrinthe** : remplacer `textures/labyrinthe.png` (garder une image carrée, la zone noire pleine sert d'arrivée).
-- **Changer la position de départ** : `translation` du nœud `Robot` dans `robot-maze.wbt`.
+- **Changer le labyrinthe** : remplacer l'image utilisée par `ImageTexture` dans `robot-maze.wbt` (actuellement `textures/labyrinthe_4.png`). Garder une image carrée ; la zone noire pleine sert d'arrivée.
+- **Changer la position de départ** : `translation` et `rotation` du nœud `Robot` dans `robot-maze.wbt` (le robot doit être sur la ligne de départ, barre perpendiculaire à la ligne).
 - **Robot trop lent / trop rapide** : `V_BASE`, puis `KP`/`KD`.
 - **Le robot coupe les virages** : augmenter `D_PROP` ou `ANGLE_MIN_ARC`.
 - **Il s'arrête sur la mauvaise ligne** : augmenter `ANGLE_MIN_ARC` / `ANGLE_MIN_U`.
+- **Le graphe a des nœuds en double** : augmenter légèrement `TOL_NOEUD` (ou vérifier l'odométrie).
+- **Exploration trop longue** : mettre `EXPLORATION_COMPLETE` à `0` pour n'explorer que les sorties qui peuvent battre le chemin courant (`MARGE_GAIN`).
 
 ---
 
@@ -397,7 +479,7 @@ Le contrôleur a été écrit pour être transposable : les distances sont en m�
 | --- | --- | --- |
 | Capteurs de ligne | **QTR-8A** (8 voies, sortie analogique) ou **QTR-8RC** (8 voies, sortie RC à chronométrer) | 8 capteurs, pas de 9,5 mm — très proche des 10 mm simulés |
 | Cerveau | **ESP32** (recommandé) ou **Arduino Mega** | l'ESP32 a 8 canaux ADC utilisables ; l'Uno n'a que 6 entrées analogiques |
-| Moteurs | **2 × N20 CC 6 V avec encodeur** (réducteur \~30:1 à 100:1) | encodeur hall → odométrie comme `wheel_*_sensor` |
+| Moteurs | **2 × N20 CC 6 V avec encodeur** (réducteur ~100:1 à 150:1) | encodeur hall → odométrie comme `wheel_*_sensor` |
 | Driver | **DRV8833** ou **TB6612FNG** | 2 ponts en H, 1,2–1,5 A par canal |
 | Roues | Ø 21 mm (r = 10,5 mm) idéalement, sinon 32 mm | si le rayon change, **modifier** **`RAYON_ROUE`** |
 | Alimentation | pack 6 V NiMH, ou 2S LiPo 7,4 V + buck 5 V | LiPo : limiter le PWM pour ne pas dépasser 6 V aux moteurs |
@@ -444,7 +526,7 @@ Sur un **Arduino Uno**, il n'y a que 6 entrées analogiques : utiliser un **QTR-
 |  | ESP32 | Arduino Mega 2560 |
 | --- | --- | --- |
 | Entrées analogiques | 8 canaux ADC1 (36, 37, 38, 39, 32, 33, 34, 35) | 16 (A0–A15) |
-| PWM | LEDC, 16 canaux, 20 kHz | 15 canaux, \~490 Hz par défaut |
+| PWM | LEDC, 16 canaux, 20 kHz | 15 canaux, ~490 Hz par défaut |
 | Encodeurs | PCNT matériel (compteurs dédiés) | interruptions externes (2, 3, 18, 19, 20, 21) |
 | Fréquence | 240 MHz | 16 MHz |
 | Intérêt | largement suffisant pour 62,5 Hz de contrôle + 2 boucles de vitesse | plus simple, mais plus lent et plus gros |
@@ -453,7 +535,7 @@ Sur un **Arduino Uno**, il n'y a que 6 entrées analogiques : utiliser un **QTR-
 
 ### 6.4 Moteurs N20 et driver
 
-- Choisir des **N20 6 V avec encodeur** (quadrature, 2 canaux). Un réducteur **30:1** donne environ 300 tr/min à vide, soit \~0,33 m/s avec des roues de 21 mm — proche des 0,315 m/s de la simulation.
+- Choisir des **N20 6 V avec encodeur** (quadrature, 2 canaux). La vitesse de croisière simulée est de 0,105 m/s (10 rad/s) : avec des roues de 21 mm (Ø), il faut environ 95 tr/min en sortie d'arbre, soit un réducteur d'environ **100:1 à 150:1**.
 - **Driver** : DRV8833 (2,7–10,8 V, 1,2 A continu) ou TB6612FNG. Relier `VM` à la batterie, `VCC` en logique 3,3 V, et **GND commun** avec l'ESP32 et le QTR.
 - **Encodeurs** : `CPR = PPR × 4 × rapport de réduction` impulsions par tour de roue (ex. 7 PPR × 4 × 30 = 840). C'est l'équivalent des `PositionSensor` du simulateur.
 - **Important** : en simulation, `wb_motor_set_velocity()` impose directement la vitesse angulaire. Un moteur CC réel, lui, réagit à une **tension**. Il faut donc une boucle **PI de vitesse par roue** (encodeur → vitesse mesurée → PWM) pour que `vg` et `vd` du PID aient le même sens qu'en simulation. Sans cela, le robot sera beaucoup moins précis dans les virages.
@@ -462,11 +544,11 @@ Correspondance des vitesses simulées → réelles (roue r = 10,5 mm) :
 
 | Commande | rad/s | Vitesse linéaire |
 | --- | --- | --- |
-| `V_BASE` | 30 | 0,315 m/s |
+| `V_BASE` | 10 | 0,105 m/s |
 | `V_PROP` | 10 | 0,105 m/s |
 | `V_ROT` | 6 | 0,063 m/s (roue) |
 
-Si vous utilisez des roues de **32 mm** (r = 16 mm), gardez la même vitesse linéaire : `V_BASE = 0,315 / 0,016 ≈ 19,7 rad/s`, et mettez à jour `RAYON_ROUE`.
+Si vous utilisez des roues de **32 mm** (r = 16 mm), gardez la même vitesse linéaire : `V_BASE = 0,105 / 0,016 ≈ 6,6 rad/s`, et mettez à jour `RAYON_ROUE`.
 
 ### 6.5 Alimentation
 
@@ -496,7 +578,7 @@ La logique est déjà séparée en fonctions réutilisables. Sur Arduino/ESP32, 
 
 **a) Lire et normaliser les capteurs**
 
-```
+```cpp
 const uint8_t PIN_S[8] = {36, 37, 38, 39, 32, 33, 34, 35}; // s0 → s7
 float blanc = 0, noir = 0;
 float w[8];
@@ -526,7 +608,7 @@ void lireCapteurs() {
 
 **b) Récupérer l'odométrie depuis les encodeurs**
 
-```
+```cpp
 const float R_WHEEL = 0.0105f;
 const float TRACK   = 0.146f;
 const float CPR     = 7 * 4 * 30;   // PPR × 4 × réduction
@@ -546,7 +628,7 @@ void odometrie(float *odo, float *cap) {
 
 **c) Boucle de vitesse par roue (le point clé du passage au réel)**
 
-```
+```cpp
 // Appelée à 100 Hz : encodeur -> rad/s -> PI -> PWM
 float asservirRoue(float cible, float mesure, float dt, float *integ) {
   float err = cible - mesure;
@@ -558,7 +640,7 @@ float asservirRoue(float cible, float mesure, float dt, float *integ) {
 
 **d) Conserver la machine à états et le PID**
 
-Le code de `AVANCER` / `DETECTER` / `TOURNER` / `FIN`, la fonction `position()`, le calcul LSRB et les seuils se recopient presque tels quels : ils ne dépendent que de `w[]`, `odo` et `cap`. Remplacer `wb_robot_step()` par un `loop()` cadencé à 16 ms (timer ou `millis()`), et `wb_motor_set_velocity()` par la consigne des boucles de vitesse.
+Le code de `AVANCER` / `DETECTER` / `TOURNER` / `DEMI_TOUR_BUT`, la fonction `position()`, le graphe (`arriver`, `explorer`, `prochaine_direction`), Dijkstra et les seuils se recopient presque tels quels : ils ne dépendent que de `w[]`, `odo` et `cap`. Remplacer `wb_robot_step()` par un `loop()` cadencé à 16 ms (timer ou `millis()`), et `wb_motor_set_velocity()` par la consigne des boucles de vitesse.
 
 **e) Adapter les constantes**
 
@@ -579,7 +661,8 @@ Le code de `AVANCER` / `DETECTER` / `TOURNER` / `FIN`, la fonction `position()`,
 4. Ajouter `KI` très petit (`0.05`–`0.2`) pour corriger un décalage constant.
 5. Si le robot « décroche » dans les virages : baisser `V_BASE` ou augmenter le ralentissement (`0.4` dans `v_ligne`).
 
-Commencer à **basse vitesse** (`V_BASE = 10 rad/s`) avant de remonter.
+Commencer à **basse vitesse** (`V_BASE = 5 rad/s`) avant de remonter.
+La constante `TOL_NOEUD` (10 cm) est aussi à adapter à la taille réelle de votre labyrinthe.
 
 ### 6.9 Différences simulation / réalité
 
@@ -597,27 +680,27 @@ Conséquences pratiques : prévoir **une marge sur les seuils**, une **boucle de
 
 ### 6.10 Checklist de mise en route
 
-- \[ \] QTR-8 monté à 3–6 mm du sol, pas de 9,5 mm, ligne centrée entre `s3` et `s4`.
-- \[ \] Tension des sorties QTR compatible avec l'ADC (3,3 V ou pont diviseur).
-- \[ \] Masse commune entre driver, ESP32 et capteurs.
-- \[ \] Roues tournent dans le bon sens (`wheel_l` positif = avancer).
-- \[ \] Encodeurs comptent dans le bon sens et `CPR` vérifié à la main.
-- \[ \] Calibration : écart blanc/noir suffisant (équivalent du seuil 20 du code).
-- \[ \] `V_BASE` réglé pour \~0,3 m/s maximum.
-- \[ \] Premier essai sur une piste simple (ligne droite + un virage) avant le labyrinthe complet.
-- \[ \] Vérifier le dry run dans la console, puis le speed run.
+- [ ] QTR-8 monté à 3–6 mm du sol, pas de 9,5 mm, ligne centrée entre `s3` et `s4`.
+- [ ] Tension des sorties QTR compatible avec l'ADC (3,3 V ou pont diviseur).
+- [ ] Masse commune entre driver, ESP32 et capteurs.
+- [ ] Roues tournent dans le bon sens (`wheel_l` positif = avancer).
+- [ ] Encodeurs comptent dans le bon sens et `CPR` vérifié à la main.
+- [ ] Calibration : écart blanc/noir suffisant (équivalent du seuil 20 du code).
+- [ ] `V_BASE` réglé pour ~0,1 m/s maximum (10 rad/s avec des roues de Ø 21 mm).
+- [ ] Premier essai sur une piste simple (ligne droite + un virage) avant le labyrinthe complet.
+- [ ] Vérifier le dry run dans la console, puis le speed run.
 
 ---
 
 ## 7. Limites et pistes d'amélioration
 
-- **Le speed run ne se replace pas au départ** : le contrôleur n'a pas de `Supervisor` pour téléporter le robot pendant la pause de 5 s. Dans la simulation, il reste sur la case d'arrivée et le speed run s'achève aussitôt. Piste : ajouter `supervisor TRUE` au nœud `Robot`, puis dans la phase `PAUSE_5S` appeler `wb_supervisor_field_set_sf_vec3f` sur la `translation` du robot (et remettre l'odométrie à zéro).
-- **Pas de vraie perception de l'arrivée** : le carré noir est détecté par « 8 capteurs noirs ». Une zone noire plus petite que la barre ne serait pas détectée.
-- **Stratégie d'exploration simple** : priorité à gauche, sans carte du labyrinthe. Un vrai solveur (DFS avec pile, flood fill) serait plus robuste et produirait un chemin plus court dès le premier passage.
-- **Chemin LSRB dépendant de l'exploration** : si le dry run prend un mauvais embranchement, le speed run le rejoue. Un repli de sécurité existe, mais pas de re-planification.
-- **Odométrie sans correction** : le cap est intégré à partir des roues ; sur un long parcours réel, l'erreur s'accumule (la simulation est idéale).
-- **Vitesses saturées** : `V_BASE = 30 rad/s` égale `maxVelocity`, donc la roue extérieure sature dans les virages serrés. Baisser `V_BASE` ou augmenter `maxVelocity` donne un suivi plus propre.
+- **Le speed run ne se replace pas au départ** : le contrôleur l'affiche (`Remets le robot au depart (10.0 s).`) mais ne déplace pas le robot — il n'y a pas de `Supervisor` dans le monde. Dans la simulation, le robot reste sur la case d'arrivée et le speed run s'achève aussitôt. Piste : ajouter `supervisor TRUE` au nœud `Robot`, puis dans la phase `MODE_PAUSE_5S` appeler `wb_supervisor_field_set_sf_vec3f` sur la `translation` du robot (et remettre l'odométrie à zéro).
+- **Exploration complète coûteuse** : avec `EXPLORATION_COMPLETE 1`, le robot visite toutes les sorties (y compris impasses et boucles) avant le speed run. Mettre la constante à `0` pour une exploration guidée par `MARGE_GAIN`, au prix d'une carte moins complète.
+- **Graphe dépendant de l'odométrie** : les positions des nœuds sont intégrées à partir des roues ; l'erreur s'accumule, surtout sur un long parcours réel. Les mécanismes `TOL_NOEUD` (fusion à 10 cm) et `rate` (sorties fantômes) absorbent les petits écarts, mais pas une dérive importante.
+- **Détection d'arrivée** : il faut 5 cm consécutifs avec les 8 capteurs noirs. Une zone d'arrivée plus petite que la barre ne serait pas détectée ; une ligne transversale (2,8 cm) ne déclenche pas de fausse arrivée.
+- **Odométrie sans correction** : le cap est intégré à partir des roues ; pas de recalage extérieur.
 - **Réglage du PID fixe** : un gain adaptatif (selon la vitesse ou l'erreur) améliorerait la tenue à haute vitesse.
+- **Noms historiques** : `T_PAUSE_LSRB`, `MODE_PAUSE_5S` et le commentaire d'en-tête (`controllers/maze_solver/maze_solver.c`) datent de l'ancienne version LSRB / pause 5 s, alors que la constante vaut 10 s et que la LSRB a été remplacée par Dijkstra.
 
 ---
 
@@ -625,7 +708,7 @@ Conséquences pratiques : prévoir **une marge sur les seuils**, une **boucle de
 
 - Simulation : **Webots R2027a** (Cyberbotics).
 - Modélisation 3D du robot : **Blender** et **FreeCAD** (maillages `obj/`).
-- Labyrinthe : texture `textures/labyrinthe.png`, ligne noire sur fond blanc.
-- Contrôleur : C, API Webots, machine à états + PID + simplification LSRB.
+- Labyrinthe : texture `textures/labyrinthe_4.png`, ligne noire sur fond blanc.
+- Contrôleur : C, API Webots, machine à états + PID + graphe métrique + exploration + Dijkstra.
 
 La démo (`docs/export.gif`, `docs/export.mp4`) a été rendue directement depuis Webots.

@@ -16,8 +16,8 @@ WorldInfo {
   ]
 }
 Viewpoint {
-  orientation 0.34249411807096497 -0.341693375328189 -0.8751819332822298 4.564965584389982
-  position 0.004914339667922082 -3.285847345462794 2.852506026324755
+  orientation 0.36932157624334855 -0.3722404873906159 -0.8514919805073475 4.5487939974737515
+  position -0.03934594374051581 -3.3433073426582673 3.4000638168451895
 }
 TexturedBackground {
 }
@@ -30,7 +30,7 @@ RectangleArena {
   floorAppearance PBRAppearance {
     baseColorMap ImageTexture {
       url [
-        "../textures/labyrinthe.png"
+        "../textures/labyrinthe_4.png"
       ]
     }
     roughness 1
@@ -39,7 +39,8 @@ RectangleArena {
   wallHeight 0.03
 }
 Robot {
-  translation 0.668 -0.5835 0.002
+  translation -0.852 -0.793494 0.002
+  rotation 0 0 1 3.14159
   children [
     Transform {
       scale 0.001 0.001 0.001
@@ -55,6 +56,7 @@ Robot {
               "../obj/body_court.obj"
             ]
           }
+          castShadows FALSE
         }
       ]
     }

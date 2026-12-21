@@ -1,15 +1,5 @@
 // Maze solver - machine a etats, 8 capteurs IR, ligne noire sur sol blanc
 // Dossier : controllers/maze_solver/maze_solver.c
-//
-// Conventions (cf. le .wbt) :
-//   - avant du robot = -x (cote barre de capteurs), vitesse positive = le robot avance
-//   - s0 = capteur le plus a gauche ... s7 = le plus a droite
-//   - echelle reelle : maillages en x0.001, ligne de 2,8 cm
-//
-// Modes :
-//   DRY_RUN   : exploration (code actuel) + enregistrement des decisions
-//   PAUSE_5S  : arrivee atteinte -> calcul LSRB, pause de 5 secondes, affichage temps dry run
-//   SPEED_RUN : execution du chemin optimise LSRB a chaque intersection + chrono
 
 #include <webots/robot.h>
 #include <webots/motor.h>
@@ -18,11 +8,12 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define NB 8
 
 // ================= PID : parametres INCHANGES =================
-#define V_BASE 30.0   // rad/s sur chaque roue
+#define V_BASE 10.0   // rad/s sur chaque roue
 #define KP     4.0
 #define KI     0.2
 #define KD     0.5
@@ -30,35 +21,30 @@
 #define SEUIL_LIGNE 0.3
 
 // ================= Geometrie du robot (metres) =================
-// A verifier avec ton modele si tu le modifies.
 #define RAYON_ROUE        0.0105   // rayon des roues
 #define ECART_ROUES       0.146    // distance entre les centres des deux roues
-#define DIST_BARRE_ESSIEU 0.1025   // de l'axe des roues a la barre de capteurs (nez raccourci)
+#define DIST_BARRE_ESSIEU 0.1025   // de l'axe des roues a la barre de capteurs
 #define LARGEUR_LIGNE     0.028    // largeur de la ligne
 
 // ================= Labyrinthe =================
-#define SEUIL_NOIR   0.5     // poids normalise a partir duquel un capteur "voit" la ligne
-#define D_CHECK      0.036   // m : distance apres le debut du carrefour pour relever "devant"
-#define R_ARC        0.08    // m : rayon de l'arc (centre de l'essieu). La barre se pose a R_ARC + DIST_BARRE_ESSIEU
-                             //     du carrefour : les branches doivent etre plus longues que ca.
-#define V_PROP       10.0    // rad/s : vitesse de propulsion avant rotation sur place
-#define D_PROP       0.06    // m : distance de propulsion avant rotation sur place
-#define V_ROT        6.0     // rad/s : vitesse des roues pour le demi-tour sur place
-#define D_IMPASSE    0.02    // m : distance sans ligne avant de conclure a une impasse
-#define D_VERROU     0.02    // m : distance apres une decision avant de re-armer la detection
-#define ANGLE_MIN_ARC 1.45   // rad (83 deg) : angle mini avant d'accepter l'arret d'un virage en arc
-#define ANGLE_MIN_U   3.09   // rad (177 deg) : idem pour le demi-tour (evite de s'arreter sur une ligne voisine)
-#define T_MAX_VIRAGE 15.0    // s : securite
+#define SEUIL_NOIR    0.5
+#define D_CHECK       0.036
+#define R_ARC         0.08
+#define V_PROP        10.0
+#define D_PROP        0.06
+#define V_ROT         6.0
+#define D_IMPASSE     0.02
+#define D_VERROU      0.02
+#define ANGLE_MIN_ARC 1.45
+#define ANGLE_MIN_U   3.09
+#define T_MAX_VIRAGE  15.0
 #define MAX_DECISIONS 256
-#define T_PAUSE_LSRB 5.0     // s : attente avant le speed run
+#define T_PAUSE_LSRB  10.0
 
-// Calibration : le robot demarre immobile, barre centree sur la ligne
+// Calibration
 #define T_CALIB_DEBUT 0.3
 #define T_CALIB_FIN   0.5
-#define MULT_PAS 2           // periode de controle = MULT_PAS x basicTimeStep
-
-typedef enum { AVANCER, DETECTER, TOURNER, FIN } Etat;
-typedef enum { MODE_DRY_RUN, MODE_PAUSE_5S, MODE_SPEED_RUN, MODE_TERMINE } Mode;
+#define MULT_PAS      2
 
 static double borne(double v, double lo, double hi) {
   return v < lo ? lo : (v > hi ? hi : v);
@@ -76,12 +62,10 @@ static void pid_step(double pos, double dt, double *vg, double *vd) {
   prec = pos;
   double corr = KP * pos + KI * integ + KD * deriv;
   double v_ligne = V_BASE * (1.0 - 0.4 * fabs(borne(pos, -3.5, 3.5)) / 3.5);
-  *vg = v_ligne + corr;      // ligne a droite (pos > 0) : roue gauche plus rapide
+  *vg = v_ligne + corr;
   *vd = v_ligne - corr;
 }
 
-// Position de la ligne a partir des 4 capteurs du milieu (s2..s5) ;
-// si elle n'y est plus, repli sur les 8 capteurs. visible = 0 si aucune ligne.
 static double position(const double *w, int *visible) {
   double s = 0, sx = 0;
   for (int i = 2; i <= 5; i++) { s += w[i]; sx += w[i] * (i - 3.5); }
@@ -93,62 +77,189 @@ static double position(const double *w, int *visible) {
   return 0;
 }
 
-// ---------- Tableau des decisions ----------
-static char decisions[MAX_DECISIONS + 1];
-static int n_dec = 0;
+// ================= Graphe metrique + exploration + Dijkstra =================
+#define MAX_NOEUDS 256
+#define TOL_NOEUD  0.10   // deux noeuds a moins de 10 cm = le meme
+#define MARGE_GAIN 0.15   // gain minimal (m) qui justifie une exploration
+#define EXPLORATION_COMPLETE 1  // 1 = visiter TOUTES les sorties avant le speed run
+#define INF 1e9
 
-// ---------- Chemin optimise LSRB ----------
-static char chemin_lsrb[MAX_DECISIONS + 1];
-static int n_lsrb = 0;
-static int idx_lsrb = 0;
+typedef enum { AVANCER, DETECTER, TOURNER, DEMI_TOUR_BUT } Etat;
+typedef enum { MODE_DRY_RUN, MODE_PAUSE_5S, MODE_SPEED_RUN, MODE_TERMINE } Mode;
+typedef enum { NORD = 0, EST = 1, SUD = 2, OUEST = 3 } Dir;
 
-static char regle_lsrb(char a, char b, char c) {
-  if (a == 'L' && b == 'U' && c == 'R') return 'U';
-  if (a == 'L' && b == 'U' && c == 'L') return 'F';
-  if (a == 'F' && b == 'U' && c == 'L') return 'R';
-  if (a == 'R' && b == 'U' && c == 'L') return 'U';
-  if (a == 'R' && b == 'U' && c == 'L') return 'U';
-  if (a == 'L' && b == 'U' && c == 'F') return 'R';
-  if (a == 'F' && b == 'U' && c == 'F') return 'U';
-  if (a == 'F' && b == 'U' && c == 'R') return 'L';
-  if (a == 'R' && b == 'U' && c == 'R') return 'F';
-  if (a == 'R' && b == 'U' && c == 'F') return 'L';
-  return 0;
+typedef struct {
+  double x, y;
+  int sorties;      // bit d = une ligne part dans la direction d
+  int voisin[4];    // -1 = sortie pas encore exploree
+  double lg[4];
+  unsigned char rate[4];   // nb de fois ou la sortie n'a pas ete revue
+} Noeud;
+
+static const int DX[4] = {0, 1, 0, -1}, DY[4] = {1, 0, -1, 0};
+static Noeud N[MAX_NOEUDS];
+static int nb_n = 0, courant = 0, but = -1;
+static Dir dir_courante = NORD;
+static double odo_ref = 0;
+static char plan[MAX_DECISIONS + 1];
+static int n_plan = 0, i_plan = 0;
+
+static int creer_noeud(double x, double y) {
+  if (nb_n >= MAX_NOEUDS) return MAX_NOEUDS - 1;
+  N[nb_n] = (Noeud){x, y, 0, {-1, -1, -1, -1}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+  return nb_n++;
 }
 
-static void calculer_lsrb(void) {
-  char buf[MAX_DECISIONS + 1];
-  int len = n_dec;
-  memcpy(buf, decisions, (size_t)len + 1);
+static void graphe_init(void) {
+  nb_n = 0; but = -1; dir_courante = NORD;
+  courant = creer_noeud(0, 0);      // noeud 0 = depart
+  N[0].sorties = 1 << NORD;
+}
 
-  int modifie = 1;
-  while (modifie) {
-    modifie = 0;
-    for (int i = 0; i + 2 < len; i++) {
-      if (buf[i + 1] == 'U') {
-        char remp = regle_lsrb(buf[i], buf[i + 1], buf[i + 2]);
-        if (remp != 0) {
-          buf[i] = remp;
-          memmove(&buf[i + 1], &buf[i + 3], (size_t)(len - (i + 3) + 1));
-          len -= 2;
-          modifie = 1;
-          break;
-        }
-      }
+// Le robot vient d'atteindre un noeud : met a jour le graphe et 'courant'
+static void arriver(double odo) {
+  double L = odo - odo_ref;
+  odo_ref = odo;
+  int u = courant, d = dir_courante, v = N[u].voisin[d];
+  if (v < 0) {
+    int retour = (d + 2) % 4;
+    double x = N[u].x + DX[d] * L, y = N[u].y + DY[d] * L, mieux = TOL_NOEUD;
+    for (int i = 0; i < nb_n; i++) {
+      double e = hypot(x - N[i].x, y - N[i].y);
+      if (i != u && e < mieux && N[i].voisin[retour] < 0) { mieux = e; v = i; }
+    }
+    if (v < 0) v = creer_noeud(x, y);
+    N[u].voisin[d] = v;      N[u].lg[d] = L;
+    N[v].voisin[retour] = u; N[v].lg[retour] = L;
+    N[v].sorties |= 1 << retour;
+  }
+  courant = v;
+}
+
+static void dijkstra(int src, double *dist, int *pred) {
+  int fait[MAX_NOEUDS] = {0};
+  for (int i = 0; i < nb_n; i++) { dist[i] = INF; pred[i] = -1; }
+  dist[src] = 0;
+  for (;;) {
+    int u = -1;
+    for (int i = 0; i < nb_n; i++)
+      if (!fait[i] && dist[i] < INF && (u < 0 || dist[i] < dist[u])) u = i;
+    if (u < 0) return;
+    fait[u] = 1;
+    if (u == but && u != src) continue;  // on ne traverse pas l'arrivee
+    for (int d = 0; d < 4; d++) {
+      int v = N[u].voisin[d];
+      if (v >= 0 && dist[u] + N[u].lg[d] < dist[v]) { dist[v] = dist[u] + N[u].lg[d]; pred[v] = u; }
     }
   }
-  memcpy(chemin_lsrb, buf, (size_t)len + 1);
-  n_lsrb = len;
-  idx_lsrb = 0;
 }
 
-static void enregistrer(char c, double t, Mode mode) {
-  if (mode == MODE_DRY_RUN) {
-    if (n_dec < MAX_DECISIONS) decisions[n_dec++] = c;
-    decisions[n_dec] = '\0';
-    printf("[DRY RUN t=%6.1fs] decision %2d : %c\n", t, n_dec, c);
-  }
+static int dir_vers(int u, int v) {
+  int best = -1;
+  for (int d = 0; d < 4; d++)
+    if (N[u].voisin[d] == v && (best < 0 || N[u].lg[d] < N[u].lg[best])) best = d;
+  return best;
 }
+
+static char delta(int de, int vers) { return "FRUL"[(vers - de + 4) % 4]; }
+
+// Direction absolue a prendre pour continuer d'explorer ; -1 = exploration finie
+static int prochaine_direction(void) {
+  static double d0[MAX_NOEUDS], dc[MAX_NOEUDS];
+  static int p0[MAX_NOEUDS], pc[MAX_NOEUDS];
+  dijkstra(0, d0, p0);
+  dijkstra(courant, dc, pc);
+  // preference locale : gauche, devant, droite, demi-tour
+  const int ordre[4] = {3, 0, 1, 2};
+  int cible = -1, sortie = -1;
+  for (int i = 0; i < nb_n; i++) {
+    for (int k = 0; k < 4; k++) {
+      int d = (dir_courante + ordre[k]) % 4;
+      if (!(N[i].sorties & (1 << d)) || N[i].voisin[d] >= 0) continue;
+      if (!EXPLORATION_COMPLETE && but >= 0) {  // meilleur cas d'un chemin passant par cette sortie
+        double borne_inf = d0[i] + fabs(N[i].x - N[but].x) + fabs(N[i].y - N[but].y);
+        if (borne_inf >= d0[but] - MARGE_GAIN) continue;
+      }
+      if (dc[i] >= INF) continue;
+      if (cible < 0 || dc[i] < dc[cible]) { cible = i; sortie = d; }
+    }
+  }
+  if (cible < 0) return -1;
+  if (cible == courant) return sortie;
+  int v = cible;
+  while (pc[v] != courant && pc[v] >= 0) v = pc[v];
+  return dir_vers(courant, v);
+}
+
+// Noeud detecte pendant l'exploration ; renvoie la decision, ou 0 si terminee
+static char explorer(double odo, int g, int f, int dr) {
+  // detection bien avant le noeud attendu sur un segment connu = fausse detection
+  int attendu = N[courant].voisin[dir_courante];
+  if (attendu >= 0 && odo - odo_ref < N[courant].lg[dir_courante] - 0.12) {
+    printf("Detection ignoree : %.2f m parcourus sur %.2f m.\n",
+           odo - odo_ref, N[courant].lg[dir_courante]);
+    return 'F';
+  }
+  arriver(odo);
+  if (g)  N[courant].sorties |= 1 << ((dir_courante + 3) % 4);
+  if (f)  N[courant].sorties |= 1 << dir_courante;
+  if (dr) N[courant].sorties |= 1 << ((dir_courante + 1) % 4);
+  int vues = 1 << ((dir_courante + 2) % 4);   // derriere : toujours possible
+  if (g)  vues |= 1 << ((dir_courante + 3) % 4);
+  if (f)  vues |= 1 << dir_courante;
+  if (dr) vues |= 1 << ((dir_courante + 1) % 4);
+  int cachees = 0;   // sorties mises de cote pour cette decision seulement
+  int d = prochaine_direction();
+  while (d >= 0 && !(vues & (1 << d)) && N[courant].voisin[d] < 0) {
+    if (++N[courant].rate[d] < 2) cachees |= 1 << d;   // on reviendra verifier
+    else printf("Sortie fantome oubliee au noeud %d.\n", courant);
+    N[courant].sorties &= ~(1 << d);
+    d = prochaine_direction();
+  }
+  N[courant].sorties |= cachees;
+  if (d < 0) return 0;
+  char dec = delta(dir_courante, d);
+  dir_courante = (Dir)d;
+  return dec;
+}
+
+// On a continue tout droit mais il n'y a pas de ligne : rester sur ce noeud
+static char pas_de_ligne_devant(void) {
+  if (N[courant].voisin[dir_courante] < 0) N[courant].sorties &= ~(1 << dir_courante);
+  int d = prochaine_direction();
+  if (d < 0) return 0;
+  char dec = delta(dir_courante, d);
+  dir_courante = (Dir)d;
+  return dec;
+}
+
+// Arrivee detectee pendant l'exploration ; renvoie 1 s'il reste a explorer
+static int atteindre_but(double odo) {
+  arriver(odo);
+  but = courant;
+  dir_courante = (Dir)((dir_courante + 2) % 4);  // on repartira en arriere
+  return prochaine_direction() >= 0;
+}
+
+static double calculer_plan(void) {
+  static double dist[MAX_NOEUDS];
+  static int pred[MAX_NOEUDS], chemin[MAX_NOEUDS];
+  n_plan = 0; i_plan = 0; plan[0] = '\0';
+  if (but < 0) return -1;
+  dijkstra(0, dist, pred);
+  int n = 0;
+  for (int v = but; v >= 0; v = pred[v]) chemin[n++] = v;
+  for (int i = n - 2; i > 0; i--)
+    plan[n_plan++] = delta(dir_vers(chemin[i + 1], chemin[i]), dir_vers(chemin[i], chemin[i - 1]));
+  plan[n_plan] = '\0';
+  return dist[but];
+}
+
+#define D_BUT 0.17   // avance dans le carre d'arrivee avant le demi-tour
+
+// Arrivee = les 8 capteurs noirs sur une vraie distance (une ligne croisee
+// ne fait que 2.8 cm, le carre fait environ 30 cm)
+#define D_ARRIVEE 0.05
 
 int main() {
   wb_robot_init();
@@ -177,48 +288,35 @@ int main() {
     wb_distance_sensor_enable(s[i], pas);
   }
 
-  // Distances caracteristiques (m)
-  double d_avance = DIST_BARRE_ESSIEU + LARGEUR_LIGNE / 2.0 - R_ARC;  // avant de commencer l'arc
+  double d_avance = DIST_BARRE_ESSIEU + LARGEUR_LIGNE / 2.0 - R_ARC;
   if (d_avance < D_CHECK) d_avance = D_CHECK;
-  const double ratio_arc = (R_ARC - ECART_ROUES / 2.0) / (R_ARC + ECART_ROUES / 2.0);
-  (void)ratio_arc;
+
+  graphe_init();
 
   double blanc = 0, noir = 0;
   int n_calib = 0, calibre = 0;
   double temps = 0;
 
   Mode mode = MODE_DRY_RUN;
-  double t_debut_dry = 0.0;
-  double t_fin_dry = 0.0;
-  double t_pause_debut = 0.0;
-  double t_debut_speed = 0.0;
-  int lsrb_calcule = 0;
-  int speed_affiche = 0;
+  double t_debut_dry = 0, t_dry = 0, t_pause_debut = 0, t_debut_speed = 0;
+  int n_dec = 0, sortie_but = 0, apres_F = 0;
+  double noir_odo0 = -1;   // debut de la zone entierement noire
 
   Etat etat = AVANCER;
-  double verrou = 0;               // pas de detection avant cette distance (odometre)
-  double perdu_odo0 = -1;          // debut de la perte de ligne
-  // carrefour
-  double det_odo0 = 0;
+  double verrou = 0, perdu_odo0 = -1, det_odo0 = 0;
   int f_gauche = 0, f_droite = 0, decide = 0;
-  char dec = 0;
-  // virage
-  char virage = 0;
-  int quitte = 0;
-  int propulsion_faite = 0;
-  double prop_odo0 = 0;
-  double virage_t0 = 0, virage_cap0 = 0;
-  // arrivee
-  double fin_odo0 = 0;
-  int fin_avance_fait = 0;
+  char dec = 0, virage = 0;
+  int quitte = 0, propulsion_faite = 0;
+  double prop_odo0 = 0, virage_t0 = 0, virage_cap0 = 0, but_odo0 = 0;
 
   while (wb_robot_step(pas) != -1) {
     temps += dt;
-
     double v[NB];
     for (int i = 0; i < NB; i++) v[i] = wb_distance_sensor_get_value(s[i]);
+    double pg = wb_position_sensor_get_value(cg), pd = wb_position_sensor_get_value(cd);
+    double odo = RAYON_ROUE * (pg + pd) / 2.0;
+    double cap = RAYON_ROUE * (pd - pg) / ECART_ROUES;
 
-    // ---------- Calibration (robot immobile) ----------
     if (!calibre) {
       if (temps >= T_CALIB_DEBUT && temps < T_CALIB_FIN) {
         noir  += 0.5 * (v[3] + v[4]);
@@ -227,61 +325,49 @@ int main() {
       }
       if (temps >= T_CALIB_FIN) {
         noir /= n_calib; blanc /= n_calib; calibre = 1;
-        t_debut_dry = temps;
+        t_debut_dry = temps; odo_ref = odo;
         printf("Calibration : noir=%.0f blanc=%.0f\n", noir, blanc);
-        if (fabs(blanc - noir) < 20.0)
-          printf("ATTENTION : les capteurs ne distinguent pas la ligne du sol (ecart %.0f).\n",
-                 fabs(blanc - noir));
       }
       continue;
     }
     if (fabs(blanc - noir) < 20.0) continue;
 
-    double w[NB];                    // 1 = noir (ligne), 0 = blanc
-    for (int i = 0; i < NB; i++) w[i] = borne((blanc - v[i]) / (blanc - noir), 0.0, 1.0);
+    double w[NB];
+    int actifs = 0;
+    for (int i = 0; i < NB; i++) {
+      w[i] = borne((blanc - v[i]) / (blanc - noir), 0.0, 1.0);
+      if (w[i] > SEUIL_NOIR) actifs++;
+    }
+    if (actifs < NB) noir_odo0 = -1;
+    else if (noir_odo0 < 0) noir_odo0 = odo;
 
-    double pg = wb_position_sensor_get_value(cg), pd = wb_position_sensor_get_value(cd);
-    double odo = RAYON_ROUE * (pg + pd) / 2.0;                 // distance parcourue (m)
-    double cap = RAYON_ROUE * (pd - pg) / ECART_ROUES;         // cap cumule (rad), > 0 = vers la gauche
     double vg = 0, vd = 0;
     int visible;
     double pos = position(w, &visible);
+    int fin_explo = 0, arrivee = 0;
 
-    // ---------- Pause 5s apres dry run + calcul LSRB ----------
-    if (mode == MODE_PAUSE_5S) {
+    if (mode == MODE_PAUSE_5S || mode == MODE_TERMINE) {
       wb_motor_set_velocity(roue_g, 0.0);
       wb_motor_set_velocity(roue_d, 0.0);
-      if (!lsrb_calcule) {
-        lsrb_calcule = 1;
-        calculer_lsrb();
-        printf("LSRB calcule (%d decisions) : %s\n", n_lsrb, chemin_lsrb);
-        printf("Pause de %.1f s avant le speed run...\n", T_PAUSE_LSRB);
-      }
-      if (temps - t_pause_debut >= T_PAUSE_LSRB) {
-        mode = MODE_SPEED_RUN;
-        etat = AVANCER;
-        pid_reset();
-        verrou = odo;
-        perdu_odo0 = -1;
-        decide = 0;
-        dec = 0;
-        idx_lsrb = 0;
+      if (mode == MODE_PAUSE_5S && temps - t_pause_debut >= T_PAUSE_LSRB) {
+        mode = MODE_SPEED_RUN; etat = AVANCER;
+        dir_courante = NORD; i_plan = 0;
+        noir_odo0 = -1; pid_reset();
+        verrou = odo; perdu_odo0 = -1;
         t_debut_speed = temps;
         printf("Demarrage SPEED RUN a t=%.1f s\n", temps);
       }
       continue;
     }
 
-    if (mode == MODE_TERMINE) {
-      wb_motor_set_velocity(roue_g, 0.0);
-      wb_motor_set_velocity(roue_d, 0.0);
-      continue;
-    }
-
     switch (etat) {
-
-    // =========================== AVANCER ===========================
     case AVANCER: {
+      if (sortie_but) {   // on quitte le carre : aucune detection tant qu'il est vu
+        if (actifs <= 4 && !(w[0] > SEUIL_NOIR && w[1] > SEUIL_NOIR)
+                        && !(w[6] > SEUIL_NOIR && w[7] > SEUIL_NOIR)) sortie_but = 0;
+        pid_step(pos, dt, &vg, &vd);
+        break;
+      }
       int gauche = (w[0] > SEUIL_NOIR && w[1] > SEUIL_NOIR);
       int droite = (w[6] > SEUIL_NOIR && w[7] > SEUIL_NOIR);
       if (odo >= verrou && (gauche || droite)) {
@@ -291,12 +377,26 @@ int main() {
         perdu_odo0 = -1;
       } else if (!visible) {
         if (perdu_odo0 < 0) perdu_odo0 = odo;
-        if (odo - perdu_odo0 >= D_IMPASSE) {          // fin de ligne : impasse
-          enregistrer('U', temps, mode);
-          virage = 'U'; quitte = 0; propulsion_faite = 0; prop_odo0 = odo; virage_t0 = temps; virage_cap0 = cap; etat = TOURNER;
+        if (odo - perdu_odo0 >= D_IMPASSE) {
+          if (mode == MODE_DRY_RUN && apres_F && odo - det_odo0 < 0.10) {
+            // ce n'etait pas une impasse : tourner depuis l'intersection
+            apres_F = 0;
+            dec = pas_de_ligne_devant();
+            if (!dec) { fin_explo = 1; break; }
+            printf("Pas de ligne devant au noeud %d -> %c\n", courant, dec);
+            etat = DETECTER; decide = 1; perdu_odo0 = -1;
+            break;
+          }
+          if (mode == MODE_DRY_RUN) {
+            dec = explorer(odo, 0, 0, 0);
+            if (!dec) { fin_explo = 1; break; }
+            printf("[EXPLO t=%6.1fs] impasse -> %c\n", temps, dec);
+          }
+          virage = 'U'; quitte = 0; propulsion_faite = 0; prop_odo0 = odo;
+          virage_t0 = temps; virage_cap0 = cap; etat = TOURNER;
           perdu_odo0 = -1;
         } else {
-          vg = vd = 0.5 * V_BASE;                     // on continue tout droit un instant
+          vg = vd = 0.5 * V_BASE;
         }
       } else {
         perdu_odo0 = -1;
@@ -305,83 +405,65 @@ int main() {
       break;
     }
 
-    // =========================== DETECTER ===========================
     case DETECTER: {
       if (w[0] > SEUIL_NOIR && w[1] > SEUIL_NOIR) f_gauche = 1;
       if (w[6] > SEUIL_NOIR && w[7] > SEUIL_NOIR) f_droite = 1;
       double d = odo - det_odo0;
 
-      // on garde le cap : PID si la ligne centrale est la, sinon tout droit
-      if (w[3] > SEUIL_NOIR || w[4] > SEUIL_NOIR) pid_step(pos, dt, &vg, &vd);
-      else vg = vd = V_BASE;
+      vg = vd = V_BASE;   // tout droit : le PID tournerait vers la branche
 
-      if (!decide && d >= D_CHECK) {
-        int tout_noir = 1;
-        for (int i = 0; i < NB; i++) if (w[i] <= SEUIL_NOIR) tout_noir = 0;
-        if (tout_noir) {
-          etat = FIN;
-          fin_odo0 = odo;
-          fin_avance_fait = 0;
-          break;
-        }
-
+      if (!decide && d >= D_CHECK && actifs < NB) {  // tout noir : attendre
         int devant = (w[3] > SEUIL_NOIR || w[4] > SEUIL_NOIR);
-        if (mode == MODE_SPEED_RUN) {
-          if (idx_lsrb < n_lsrb) {
-            dec = chemin_lsrb[idx_lsrb++];
-            printf("[SPEED RUN t=%6.1fs] intersection %2d -> %c\n", temps, idx_lsrb, dec);
-          } else {
-            // Repli de securite si le nombre d'intersections depasse le chemin LSRB
-            if (f_gauche)      dec = 'L';
-            else if (devant)   dec = 'F';
-            else if (f_droite) dec = 'R';
-            else               dec = 'F';
-            printf("[SPEED RUN t=%6.1fs] repli -> %c\n", temps, dec);
-          }
+        if (mode == MODE_DRY_RUN) {
+          dec = explorer(det_odo0, f_gauche, devant, f_droite);
+          if (!dec) { fin_explo = 1; break; }
+          printf("[EXPLO t=%6.1fs] noeud %2d (%.2f,%.2f) -> %c\n",
+                 temps, courant, N[courant].x, N[courant].y, dec);
         } else {
-          if (f_gauche)       dec = 'L';          // priorite gauche
-          else if (devant)    dec = 'F';
-          else if (f_droite)  dec = 'R';
-          else                dec = 'F';
-          enregistrer(dec, temps, mode);
+          dec = i_plan < n_plan ? plan[i_plan++] : 'F';
+          if ((dec == 'L' && !f_gauche) || (dec == 'F' && !devant) || (dec == 'R' && !f_droite))
+            printf("ATTENTION : plan '%c' impossible (decision %d).\n", dec, i_plan);
+          printf("[SPEED RUN t=%6.1fs] dec -> %c\n", temps, dec);
         }
+        n_dec++;
         decide = 1;
+        apres_F = (dec == 'F');
         if (dec == 'F') { etat = AVANCER; verrou = odo + D_VERROU; }
       }
       if (etat == DETECTER && decide && d >= d_avance) {
-        virage = dec; quitte = 0; propulsion_faite = 0; prop_odo0 = odo; virage_t0 = temps; virage_cap0 = cap; etat = TOURNER;
+        virage = dec; quitte = 0; propulsion_faite = 0; prop_odo0 = odo;
+        virage_t0 = temps; virage_cap0 = cap; etat = TOURNER;
       }
       break;
     }
 
-    // =========================== TOURNER ===========================
     case TOURNER: {
       if (!propulsion_faite) {
-        // Phase propulsion : avance a vitesse definie sur D_PROP pour degager la ligne
         vg = vd = V_PROP;
-        if (odo - prop_odo0 >= D_PROP) {
-          propulsion_faite = 1;
-          virage_cap0 = cap;
-          quitte = 0;
-        }
+        if (odo - prop_odo0 >= D_PROP) { propulsion_faite = 1; virage_cap0 = cap; quitte = 0; }
       } else {
-        // Phase rotation sur place (comme le demi-tour 'U')
         if (virage == 'L' || virage == 'U') { vg = -V_ROT; vd = V_ROT; }
         else                                { vg = V_ROT;  vd = -V_ROT; }
       }
-
       int vide   = (w[3] < SEUIL_LIGNE && w[4] < SEUIL_LIGNE);
       int centre = (w[3] > SEUIL_NOIR  && w[4] > SEUIL_NOIR);
       double angle = fabs(cap - virage_cap0);
       double angle_min = (virage == 'U') ? ANGLE_MIN_U : ANGLE_MIN_ARC;
       if (propulsion_faite) {
-        if (!quitte) { if (vide) quitte = 1; }          // d'abord quitter l'ancienne ligne
-        else if (centre && angle >= angle_min) {        // ... puis s'arreter sur la nouvelle
+        if (!quitte) { if (vide) quitte = 1; }
+        else if (centre && angle >= angle_min) {
+          int quarts = (int)lround(angle / (M_PI / 2));
+          int attendu = (virage == 'U') ? 2 : 1;
+          if (mode == MODE_DRY_RUN && quarts != attendu) {
+            // la branche demandee n'existait pas : recaler le cap sur la realite
+            int ecart = (quarts - attendu) * (virage == 'R' ? 1 : -1);
+            printf("ATTENTION : virage '%c' de %d quarts, cap recale.\n", virage, quarts);
+            if (N[courant].voisin[dir_courante] < 0) N[courant].sorties &= ~(1 << dir_courante);
+            dir_courante = (Dir)((dir_courante + ecart + 8) % 4);
+          }
           etat = AVANCER; perdu_odo0 = -1;
-          // apres un demi-tour la barre peut finir sur le carrefour voisin : on veut le voir
           verrou = (virage == 'U') ? odo : odo + D_VERROU;
-          pid_reset();
-          vg = vd = 0;
+          pid_reset(); vg = vd = 0;
         }
       }
       if (temps - virage_t0 > T_MAX_VIRAGE) {
@@ -391,36 +473,53 @@ int main() {
       break;
     }
 
-    // =========================== FIN ===========================
-    case FIN:
+    case DEMI_TOUR_BUT: {   // avancer dans le carre, puis pivoter de 180 degres
+      if (!propulsion_faite) {
+        vg = vd = V_PROP;
+        if (odo - but_odo0 >= D_BUT) { propulsion_faite = 1; virage_cap0 = cap; virage_t0 = temps; }
+      } else {
+        vg = -V_ROT; vd = V_ROT;
+        double angle = fabs(cap - virage_cap0);
+        if ((angle >= 3.0 && (w[3] > SEUIL_NOIR || w[4] > SEUIL_NOIR)) || angle >= 3.5) {
+          etat = AVANCER; verrou = odo; perdu_odo0 = -1; noir_odo0 = -1; sortie_but = 1;
+          pid_reset(); vg = vd = 0;
+        }
+      }
       break;
     }
+    }
 
-    if (etat == FIN) {
-      if (!fin_avance_fait) {
-        if (odo - fin_odo0 < D_PROP) {
-          wb_motor_set_velocity(roue_g, borne(V_PROP, -vmax, vmax));
-          wb_motor_set_velocity(roue_d, borne(V_PROP, -vmax, vmax));
-          continue;
-        }
-        fin_avance_fait = 1;
+    if ((etat == AVANCER || etat == DETECTER) && !sortie_but
+        && noir_odo0 >= 0 && odo - noir_odo0 >= D_ARRIVEE) arrivee = 1;
+
+    if (arrivee) {
+      if (mode == MODE_SPEED_RUN) {
+        printf("ARRIVEE SPEED RUN a t=%.1f s (temps de course : %.2f s, exploration : %.2f s).\n",
+               temps, temps - t_debut_speed, t_dry);
+        mode = MODE_TERMINE;
+        continue;
+      }
+      printf("ARRIVEE trouvee a t=%.1f s\n", temps);
+      if (atteindre_but(noir_odo0)) {
+        printf("Un chemin plus court est possible : exploration.\n");
+        etat = DEMI_TOUR_BUT; propulsion_faite = 0; but_odo0 = noir_odo0;
+        continue;
+      }
+      fin_explo = 1;
+    }
+
+    if (fin_explo) {
+      t_dry = temps - t_debut_dry;
+      double lg = calculer_plan();
+      if (lg < 0) { printf("Arrivee introuvable.\n"); mode = MODE_TERMINE; }
+      else {
+        printf("Exploration finie (%.2f s, %d decisions). Plus court : %.2f m, %d decisions : %s\n",
+               t_dry, n_dec, lg, n_plan, plan);
+        printf("Remets le robot au depart (%.1f s).\n", T_PAUSE_LSRB);
+        mode = MODE_PAUSE_5S; t_pause_debut = temps;
       }
       wb_motor_set_velocity(roue_g, 0.0);
       wb_motor_set_velocity(roue_d, 0.0);
-
-      if (mode == MODE_DRY_RUN) {
-        t_fin_dry = temps;
-        printf("ARRIVEE DRY RUN a t=%.1f s (temps de course : %.2f s). %d decisions :\n%s\n",
-               temps, t_fin_dry - t_debut_dry, n_dec, decisions);
-        for (int i = 0; i < n_dec; i++) printf("%c%s", decisions[i], i + 1 < n_dec ? " " : "\n");
-        mode = MODE_PAUSE_5S;
-        t_pause_debut = temps;
-      } else if (mode == MODE_SPEED_RUN && !speed_affiche) {
-        speed_affiche = 1;
-        printf("ARRIVEE SPEED RUN a t=%.1f s (temps de course : %.2f s, dry run : %.2f s).\n",
-               temps, temps - t_debut_speed, t_fin_dry - t_debut_dry);
-        mode = MODE_TERMINE;
-      }
       continue;
     }
 
