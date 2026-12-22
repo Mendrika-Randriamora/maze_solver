@@ -16,8 +16,8 @@ WorldInfo {
   ]
 }
 Viewpoint {
-  orientation 0.36932157624334855 -0.3722404873906159 -0.8514919805073475 4.5487939974737515
-  position -0.03934594374051581 -3.3433073426582673 3.4000638168451895
+  orientation 0.40665294748290404 -0.40465756653071744 -0.8190760856922296 4.5221277650833045
+  position 5.342222535145687 -3.2344724038201456 4.028126909944437
 }
 TexturedBackground {
 }
@@ -25,12 +25,14 @@ TexturedBackgroundLight {
   castShadows FALSE
 }
 RectangleArena {
+  translation 5.17 0 0
+  name "first"
   floorSize 2.4 2.4
   floorTileSize 2.4 2.4
   floorAppearance PBRAppearance {
     baseColorMap ImageTexture {
       url [
-        "../textures/labyrinthe_4.png"
+        "../textures/labyrinthe_2.jpeg"
       ]
     }
     roughness 1
@@ -39,8 +41,8 @@ RectangleArena {
   wallHeight 0.03
 }
 Robot {
-  translation -0.852 -0.793494 0.002
-  rotation 0 0 1 3.14159
+  translation 5.83786 -0.582805 0.000318323
+  rotation 0.00014963802935714262 0.0012590602470121492 0.9999991961875543 0.0246782
   children [
     Transform {
       scale 0.001 0.001 0.001
@@ -62,6 +64,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
+        position 3088.3658962381887
         axis 0 -1 0
         anchor 0.0245 -0.067 0.01
       }
@@ -76,7 +79,7 @@ Robot {
       ]
       endPoint Solid {
         translation 0.0245 -0.067 0.01
-        rotation 0 -1 0 0
+        rotation 0 0.9999999999999999 0 2.9612748941678215
         children [
           Transform {
             translation 0.00063 0.00108 -0.00125
@@ -113,6 +116,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
+        position 3908.147656236207
         axis 0 -1 0
         anchor 0.0245 0.079 0.01
       }
@@ -127,7 +131,7 @@ Robot {
       ]
       endPoint Solid {
         translation 0.0245 0.079 0.01
-        rotation 0 -1 0 0
+        rotation 0 -1 0 0.006395170504001851
         children [
           Transform {
             translation -6e-05 0.00128 0
@@ -265,5 +269,5 @@ Robot {
     density -1
     mass 0.15
   }
-  controller "maze_controller"
+  controller "maze_controller_v2"
 }

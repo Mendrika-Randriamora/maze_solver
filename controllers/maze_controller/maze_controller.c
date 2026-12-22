@@ -13,7 +13,7 @@
 #define NB 8
 
 // ================= PID : parametres INCHANGES =================
-#define V_BASE 10.0   // rad/s sur chaque roue
+#define V_BASE 30.0   // rad/s sur chaque roue
 #define KP     4.0
 #define KI     0.2
 #define KD     0.5
@@ -85,7 +85,7 @@ static double position(const double *w, int *visible) {
 #define INF 1e9
 
 typedef enum { AVANCER, DETECTER, TOURNER, DEMI_TOUR_BUT } Etat;
-typedef enum { MODE_DRY_RUN, MODE_PAUSE_5S, MODE_SPEED_RUN, MODE_TERMINE } Mode;
+typedef enum { MODE_DRY_RUN, MODE_PAUSE_5S, MODE_SPEED_RUN, MODE_CENTRAGE, MODE_TERMINE } Mode;
 typedef enum { NORD = 0, EST = 1, SUD = 2, OUEST = 3 } Dir;
 
 typedef struct {
@@ -193,13 +193,6 @@ static int prochaine_direction(void) {
 
 // Noeud detecte pendant l'exploration ; renvoie la decision, ou 0 si terminee
 static char explorer(double odo, int g, int f, int dr) {
-  // detection bien avant le noeud attendu sur un segment connu = fausse detection
-  int attendu = N[courant].voisin[dir_courante];
-  if (attendu >= 0 && odo - odo_ref < N[courant].lg[dir_courante] - 0.12) {
-    printf("Detection ignoree : %.2f m parcourus sur %.2f m.\n",
-           odo - odo_ref, N[courant].lg[dir_courante]);
-    return 'F';
-  }
   arriver(odo);
   if (g)  N[courant].sorties |= 1 << ((dir_courante + 3) % 4);
   if (f)  N[courant].sorties |= 1 << dir_courante;
@@ -260,6 +253,7 @@ static double calculer_plan(void) {
 // Arrivee = les 8 capteurs noirs sur une vraie distance (une ligne croisee
 // ne fait que 2.8 cm, le carre fait environ 30 cm)
 #define D_ARRIVEE 0.05
+#define D_CENTRE  0.18   // avance en plus a la fin du speed run (m)
 
 int main() {
   wb_robot_init();
@@ -360,6 +354,14 @@ int main() {
       continue;
     }
 
+    if (mode == MODE_CENTRAGE) {   // finir au milieu du carre puis s'arreter
+      double vc = odo - but_odo0 < D_ARRIVEE + D_CENTRE ? V_PROP : 0.0;
+      wb_motor_set_velocity(roue_g, vc);
+      wb_motor_set_velocity(roue_d, vc);
+      if (vc == 0.0) mode = MODE_TERMINE;
+      continue;
+    }
+
     switch (etat) {
     case AVANCER: {
       if (sortie_but) {   // on quitte le carre : aucune detection tant qu'il est vu
@@ -388,9 +390,11 @@ int main() {
             break;
           }
           if (mode == MODE_DRY_RUN) {
+            Dir h = dir_courante;
             dec = explorer(odo, 0, 0, 0);
             if (!dec) { fin_explo = 1; break; }
-            printf("[EXPLO t=%6.1fs] impasse -> %c\n", temps, dec);
+            dir_courante = (Dir)((h + 2) % 4);   // impasse = toujours un demi-tour
+            printf("[EXPLO t=%6.1fs] impasse -> U\n", temps);
           }
           virage = 'U'; quitte = 0; propulsion_faite = 0; prop_odo0 = odo;
           virage_t0 = temps; virage_cap0 = cap; etat = TOURNER;
@@ -496,7 +500,7 @@ int main() {
       if (mode == MODE_SPEED_RUN) {
         printf("ARRIVEE SPEED RUN a t=%.1f s (temps de course : %.2f s, exploration : %.2f s).\n",
                temps, temps - t_debut_speed, t_dry);
-        mode = MODE_TERMINE;
+        mode = MODE_CENTRAGE; but_odo0 = noir_odo0;
         continue;
       }
       printf("ARRIVEE trouvee a t=%.1f s\n", temps);
